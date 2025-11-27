@@ -1,0 +1,175 @@
+#include <Wire.h>
+
+const int PIR_PIN       = A3;
+const int LDR_PIN       = A0;
+const int RGB_R_PIN     = 3;
+const int RGB_G_PIN     = 4;
+const int RGB_B_PIN     = 6;
+const int BUTTON_PIN    = 2;
+
+const int RAIN_PIN         = A1;
+const int CO_PIN           = A2;
+const int BUZZER_PIN       = 7;
+
+const int LIMIT_CLOSE_PIN  = 11;
+const int LIMIT_OPEN_PIN   = 12;
+const int MOTOR_IN_A       = 9;
+const int MOTOR_IN_B       = 10;
+
+const int LDR_THRESHOLD   = 25;
+const int CO_THRESHOLD    = 300;
+const int MOTOR_SPEED     = 200;
+
+const int RAIN_THRESHOLD_WET   = 700;
+const int RAIN_THRESHOLD_DRY   = 800;
+const int RAIN_SAMPLE_COUNT    = 8;
+
+unsigned long lastBuzzerTime = 0;
+const unsigned long BUZZER_CHECK_INTERVAL = 5000;
+const unsigned long BUZZER_DURATION       = 500;
+unsigned long buzzerStartTime = 0;
+bool buzzerSounding = false;
+bool lastCoHigh = false;
+bool lastRaining = false;
+
+bool lightsEnabled = true;
+int lastButtonState = HIGH;
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(PIR_PIN, INPUT);
+  pinMode(LDR_PIN, INPUT);
+  pinMode(RGB_R_PIN, OUTPUT);
+  pinMode(RGB_G_PIN, OUTPUT);
+  pinMode(RGB_B_PIN, OUTPUT);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  pinMode(RAIN_PIN, INPUT);
+  pinMode(CO_PIN, INPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LIMIT_CLOSE_PIN, INPUT_PULLUP);
+  pinMode(LIMIT_OPEN_PIN, INPUT_PULLUP);
+  pinMode(MOTOR_IN_A, OUTPUT);
+  pinMode(MOTOR_IN_B, OUTPUT);
+  setLEDs(false, false);
+  stopMotor();
+  digitalWrite(BUZZER_PIN, LOW);
+  Serial.println("System initialized!");
+}
+
+void loop() {
+  unsigned long currentTime = millis();
+
+  int buttonState = digitalRead(BUTTON_PIN);
+  if (buttonState == LOW && lastButtonState == HIGH) {
+    delay(50);
+    if (digitalRead(BUTTON_PIN) == LOW) {
+      lightsEnabled = !lightsEnabled;
+      Serial.print("Lights ");
+      Serial.println(lightsEnabled ? "ENABLED" : "DISABLED");
+      delay(200);
+    }
+  }
+  lastButtonState = buttonState;
+
+  bool motion = digitalRead(PIR_PIN) == HIGH;
+  int ldrValue = analogRead(LDR_PIN);
+  bool dark = ldrValue > LDR_THRESHOLD;
+  int coValue = analogRead(CO_PIN);
+  bool coHigh = coValue > CO_THRESHOLD;
+
+  int rainSum = 0;
+  for (int i = 0; i < RAIN_SAMPLE_COUNT; i++) {
+    rainSum += analogRead(RAIN_PIN);
+    delay(5);
+  }
+  int rainAvg = rainSum / RAIN_SAMPLE_COUNT;
+  static bool raining = false;
+  if (!raining && rainAvg < RAIN_THRESHOLD_WET) raining = true;
+  else if (raining && rainAvg > RAIN_THRESHOLD_DRY) raining = false;
+
+  Serial.print("PIR:");    Serial.print(motion);
+  Serial.print(" LDR:");    Serial.print(ldrValue);
+  Serial.print(" Dark:");   Serial.print(dark);
+  Serial.print(" RainAvg:"); Serial.print(rainAvg);
+  Serial.print(" Raining:"); Serial.print(raining);
+  Serial.print(" CO:");     Serial.print(coValue);
+  Serial.print(" Lights:"); Serial.println(lightsEnabled ? "ON" : "OFF");
+
+  bool redOn = false, greenOn = false;
+  if (lightsEnabled && motion) {
+    if (dark) {
+      redOn = true;
+    } else {
+      greenOn = true;
+    }
+  }
+  setLEDs(redOn, greenOn);
+
+  bool needAlarm = coHigh || (raining && closingWindow());
+  if (needAlarm) {
+    if (!buzzerSounding && (currentTime - lastBuzzerTime > BUZZER_CHECK_INTERVAL)) {
+      digitalWrite(BUZZER_PIN, HIGH);
+      buzzerSounding = true;
+      buzzerStartTime = currentTime;
+      lastBuzzerTime = currentTime;
+    }
+    if ((coHigh && !lastCoHigh) || ((raining && closingWindow()) && (!lastRaining))) {
+      digitalWrite(BUZZER_PIN, HIGH);
+      buzzerSounding = true;
+      buzzerStartTime = currentTime;
+      lastBuzzerTime = currentTime;
+    }
+    if (buzzerSounding && (currentTime - buzzerStartTime > BUZZER_DURATION)) {
+      digitalWrite(BUZZER_PIN, LOW);
+      buzzerSounding = false;
+    }
+  } else {
+    digitalWrite(BUZZER_PIN, LOW);
+    buzzerSounding = false;
+  }
+  lastCoHigh = coHigh;
+  lastRaining = (raining && closingWindow());
+
+  if (coHigh) {
+    openWindow();
+  } else if (raining) {
+    closeWindow();
+  } else {
+    stopMotor();
+  }
+
+  delay(100);
+}
+
+void setLEDs(bool red, bool green) {
+  digitalWrite(RGB_R_PIN, red ? HIGH : LOW);
+  digitalWrite(RGB_G_PIN, green ? HIGH : LOW);
+  digitalWrite(RGB_B_PIN, LOW);
+}
+
+bool closingWindow() {
+  return (digitalRead(LIMIT_CLOSE_PIN) == HIGH);
+}
+
+void closeWindow() {
+  if (digitalRead(LIMIT_CLOSE_PIN) == HIGH) {
+    analogWrite(MOTOR_IN_A, 0);
+    analogWrite(MOTOR_IN_B, MOTOR_SPEED);
+  } else {
+    stopMotor();
+  }
+}
+
+void openWindow() {
+  if (digitalRead(LIMIT_OPEN_PIN) == HIGH) {
+    analogWrite(MOTOR_IN_A, MOTOR_SPEED);
+    analogWrite(MOTOR_IN_B, 0);
+  } else {
+    stopMotor();
+  }
+}
+
+void stopMotor() {
+  analogWrite(MOTOR_IN_A, 0);
+  analogWrite(MOTOR_IN_B, 0);
+}
